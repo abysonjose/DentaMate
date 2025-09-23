@@ -4,6 +4,11 @@ const validator = require('validator'); // Import the validator library
 const bcrypt = require('bcryptjs'); // Import bcrypt for password hashing
 
 const userSchema = new Schema({
+  firebaseUid: {
+    type: String,
+    unique: true,
+    sparse: true // Allows null/undefined values while maintaining uniqueness for non-null values
+  },
   email: {
     type: String,
     required: true,
@@ -18,16 +23,23 @@ const userSchema = new Schema({
   },
   password: {
     type: String,
-    required: true,
+    required: function() {
+      // Password is required only if firebaseUid is not present (non-Firebase users)
+      return !this.firebaseUid;
+    },
     // Use a custom validator function for password strength
     validate: {
-      validator: (value) => validator.isStrongPassword(value, {
-        minLength: 8,
-        minLowercase: 1,
-        minUppercase: 1,
-        minNumbers: 1,
-        minSymbols: 1
-      }),
+      validator: function(value) {
+        // Skip validation if firebaseUid exists (Firebase handles password)
+        if (this.firebaseUid) return true;
+        return validator.isStrongPassword(value, {
+          minLength: 8,
+          minLowercase: 1,
+          minUppercase: 1,
+          minNumbers: 1,
+          minSymbols: 1
+        });
+      },
       message: 'Password must be at least 8 characters long and include at least one uppercase letter, one lowercase letter, one number, and one symbol.'
     }
   },
@@ -36,8 +48,8 @@ const userSchema = new Schema({
     required: true,
     enum: [
       'Patient', 'Doctor', 'Doctor’s Assistant', 'Cashier', 'Pharmacist',
-      'Orthotist', 'Lab Assistant', 'Receptionist (Branch Admin)',
-      'Central Admin', 'Vendor Admin'
+      'Orthotist', 'Lab Assistant', 'Receptionist', 'Nurse', 'Accountant','Branch Admin',
+      'Central Admin', 'Super Admin'
     ]
   },
   name: {

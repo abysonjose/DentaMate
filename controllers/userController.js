@@ -1,15 +1,8 @@
 const User = require('../models/User.js');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
-const admin = require('firebase-admin');
+const admin = require('../config/firebase');
 
-if (!admin.apps.length) {
-  admin.initializeApp({
-    credential: admin.credential.applicationDefault() // Or use service account JSON
-  });
-}
-
-const googleLogin = async (req, res) => {
+const firebaseLogin = async (req, res) => {
   try {
     const { idToken } = req.body;
 
@@ -18,119 +11,48 @@ const googleLogin = async (req, res) => {
     }
 
     // Verify Firebase ID token
-    const decoded = await admin.auth().verifyIdToken(idToken);
+    const decodedToken = await admin.auth().verifyIdToken(idToken);
 
-    // Check if user exists in DB
-    let user = await User.findOne({ email: decoded.email });
+    // Check if user exists in MongoDB using Firebase UID
+    let user = await User.findOne({ firebaseUid: decodedToken.uid });
+    
     if (!user) {
-      // Create a new user (no password since Google handles it)
-      user = new User({
-        name: decoded.name || 'Google User',
-        email: decoded.email,
-        password: 'google-auth', // Dummy password to satisfy schema
-        role: 'Patient', // Default role
-        phoneNumber: '0000000000' // Placeholder, can be updated later
-      });
-
-      await user.save();
+      // Check if user exists by email (for migration scenarios)
+      user = await User.findOne({ email: decodedToken.email });
+      
+      if (!user) {
+        // User must be created by admin - no auto-creation
+        return res.status(401).json({ 
+          message: 'User not found. Please contact an administrator to create your account.' 
+        });
+      } else {
+        // Update existing user with Firebase UID
+        user.firebaseUid = decodedToken.uid;
+        await user.save();
+      }
     }
 
-    // Create JWT for your backend
-    const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, {
-      expiresIn: '1d'
-    });
-
+    // Return user data (frontend will use idToken for subsequent requests)
     res.json({
       _id: user._id,
       name: user.name,
       email: user.email,
       role: user.role,
-      token
+      firebaseUid: user.firebaseUid,
+      message: 'Login successful'
     });
 
   } catch (error) {
-    console.error(error);
+    console.error('Firebase login error:', error);
     res.status(401).json({ message: 'Invalid Firebase token', error: error.message });
   }
 };
 
 
-// @desc    Register a new user
-// @route   POST /api/users/register
-// @access  Public
-const registerUser = async (req, res) => {
-  try {
-    // 1. Get user data from the request body. Notice we don't extract 'role'.
-    const { name, email, password, phoneNumber } = req.body;
+// Registration functionality removed - users are created by admins only
 
-    // 2. Check if the user already exists
-    const userExists = await User.findOne({ email });
-    if (userExists) {
-      return res.status(400).json({ message: 'User with this email already exists' });
-    }
-
-    // 3. Hash the password
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
- // 4. Create a new user instance, HARDCODING the role to 'Patient'
-    const user = new User({
-      name,
-      email,
-      password: hashedPassword,
-      role: 'Patient', // The role is now hardcoded and not taken from user input
-      phoneNumber
-    });
-
-    // 5. Save the user to the database
-    const createdUser = await user.save();
-
-    // 6. Send a response back
-    res.status(201).json({
-      _id: createdUser._id,
-      name: createdUser.name,
-      email: createdUser.email,
-      role: createdUser.role,
-      message: 'User registered successfully!'
-    });
-
-  } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-};
-
-// @desc    Authenticate a user & get token
-// @route   POST /api/users/login
-// @access  Public
-const loginUser = async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    // Check for user by email
-    const user = await User.findOne({ email });
- /*    console.log("user:", user); // Debugging line to check if user is found
-
-    console.log("password:", password);
-    console.log("hashed password:", user.password);
-    console.log("password match:", await bcrypt.compare(password, user.password)); */
-    // If user exists and password matches, send back user data and a token
-    if (user && (await bcrypt.compare(password, user.password))) {
-      res.json({
-        _id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        token: jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, {
-          expiresIn: '1d', // Token expires in 1 day
-        }),
-      });
-    } else {
-      res.status(401).json({ message: 'Invalid email or password' });
-    }
-  } catch (error) {
-    res.status(500).json({ message: 'Server error' });
-  }
-};
+// Note: loginUser is replaced by firebaseLogin
+// Frontend should use Firebase Client SDK to authenticate and send idToken to firebaseLogin endpoint
 
 // @desc    Get user profile
 // @route   GET /api/users/profile
@@ -215,11 +137,30 @@ const deleteUserProfile = async (req, res) => {
   }
 };
 
+// @desc    Check if email exists in database
+// @route   POST /api/users/check-email
+// @access  Public
+const checkEmail = async (req, res) => {
+  try {
+    const { email } = req.body;
+    
+    if (!email) {
+      return res.status(400).json({ message: 'Email is required' });
+    }
+
+    const user = await User.findOne({ email: email.toLowerCase() });
+    
+    res.json({ exists: !!user });
+  } catch (error) {
+    console.error('Check email error:', error);
+    res.status(500).json({ message: 'Server error while checking email' });
+  }
+};
+
 module.exports = {
-  registerUser,
-  loginUser,
-  googleLogin,
+  firebaseLogin,
   getUserProfile,
   updateUserProfile,
-  deleteUserProfile
+  deleteUserProfile,
+  checkEmail
 };

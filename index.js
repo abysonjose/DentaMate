@@ -14,7 +14,17 @@ app.use(express.json());
 
 // --- Database Connection ---
 mongoose.connect(process.env.MONGODB_URI)
-  .then(() => console.log('Successfully connected to MongoDB! 💾'))
+  .then(async () => {
+    console.log('Successfully connected to MongoDB! 💾');
+    
+    // Run admin seed if no admin exists
+    try {
+      const seedAdmin = require('./seeds/adminSeed');
+      await seedAdmin();
+    } catch (error) {
+      console.log('Admin seeding completed or skipped.');
+    }
+  })
   .catch(err => console.error('Connection error', err));
 // -------------------------
 

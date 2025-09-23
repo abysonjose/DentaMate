@@ -1,5 +1,5 @@
 const User = require('../models/User.js');
-const bcrypt = require('bcryptjs');
+const admin = require('../config/firebase');
 
 // @desc    Create a staff user (by an admin)
 // @route   POST /api/admin/staff
@@ -8,35 +8,72 @@ const createStaff = async (req, res) => {
   try {
     const { name, email, password, role, phoneNumber } = req.body;
 
-    // An admin can't create another Central Admin for security
-    if (role === 'Central Admin') {
-      return res.status(400).json({ message: 'Cannot create another Central Admin.' });
+    // An admin can't create another Central Admin or Super Admin for security
+    if (role === 'Central Admin' || role === 'Super Admin') {
+      return res.status(400).json({ message: 'Cannot create another admin user.' });
     }
 
+    // Check if user already exists in MongoDB
     const userExists = await User.findOne({ email });
     if (userExists) {
       return res.status(400).json({ message: 'User with this email already exists' });
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    let firebaseUid;
 
+    try {
+      // First create user in Firebase Auth
+      const firebaseUser = await admin.auth().createUser({
+        email: email,
+        password: password,
+        displayName: name,
+        emailVerified: true // Admin-created users are verified by default
+      });
+      
+      firebaseUid = firebaseUser.uid;
+
+    } catch (firebaseError) {
+      if (firebaseError.code === 'auth/email-already-exists') {
+        return res.status(400).json({ message: 'Email already exists in Firebase Auth' });
+      }
+      if (firebaseError.code === 'auth/weak-password') {
+        return res.status(400).json({ message: 'Password is too weak' });
+      }
+      throw firebaseError;
+    }
+
+    // Create user in MongoDB with Firebase UID
     const user = new User({
+      firebaseUid: firebaseUid,
       name,
       email,
-      password: hashedPassword,
       role, // Role is taken from admin's input
       phoneNumber,
     });
 
     const createdUser = await user.save();
+    
     res.status(201).json({
       _id: createdUser._id,
       name: createdUser.name,
       email: createdUser.email,
       role: createdUser.role,
+      firebaseUid: createdUser.firebaseUid,
+      message: 'Staff user created successfully in both Firebase and MongoDB!'
     });
+    
   } catch (error) {
+    console.error('Staff creation error:', error);
+    
+    // If MongoDB fails but Firebase succeeded, clean up Firebase user
+    if (firebaseUid) {
+      try {
+        await admin.auth().deleteUser(firebaseUid);
+      } catch (cleanupError) {
+        console.error('Failed to cleanup Firebase user:', cleanupError);
+      }
+    }
+    
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 };
@@ -110,12 +147,25 @@ const deleteUserById = async (req, res) => {
       if (user._id.equals(req.user._id)) {
           return res.status(400).json({ message: 'Cannot delete your own admin account.' });
       }
+
+      // Delete from Firebase if firebaseUid exists
+      if (user.firebaseUid) {
+        try {
+          await admin.auth().deleteUser(user.firebaseUid);
+        } catch (firebaseError) {
+          console.error('Failed to delete user from Firebase:', firebaseError);
+          // Continue with MongoDB deletion even if Firebase deletion fails
+        }
+      }
+
+      // Delete from MongoDB
       await user.deleteOne();
-      res.json({ message: 'User removed successfully' });
+      res.json({ message: 'User removed successfully from both Firebase and MongoDB' });
     } else {
       res.status(404).json({ message: 'User not found' });
     }
   } catch (error) {
+    console.error('Delete user error:', error);
     res.status(500).json({ message: 'Server error' });
   }
 };
